@@ -1,0 +1,55 @@
+# Build directories
+build/
+*/build/
+*_build/
+cmake-build-*/
+
+# Compiled objects and executables
+*.exe
+*.obj
+*.o
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.pdb
+*.suo
+*.user
+*.sln
+*.vcxproj*
+*.vs/
+*.xcodeproj/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+*.cmake
+!mingw-toolchain.cmake
+
+# CPack
+*.zip
+*.tar.gz
+*.nsis
+
+# Generated files
+src/version.h
+src/*.tmp
+src/*~
+src/*#
+
+# raylib FetchContent cache
+_deps/
