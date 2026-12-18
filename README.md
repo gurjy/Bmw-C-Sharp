@@ -27,7 +27,7 @@ A real-time physically-based renderer for the BMW M4 2021 model written in C# fo
   5. Sunset Orange
 - **Realistic Car Physics** — Drag, roll resistance, bicycle steering model, handbrake drift
 - **3 Camera Modes** — FOLLOW (chase cam), ORBITAL (mouse orbit), FREE FLY (free camera) — switch with TAB
-- **Procedural Road** — Infinite asphalt plane that follows the car
+- **Environment** — Straight road with dashed center line, grass, pine and broadleaf trees, rocks, street lamps and roadside posts, distance haze. Everything is fixed in the world and recycled along the road, so it never ends
 - **Cross-Platform** — Any platform Unity builds for
 
 ---
@@ -76,6 +76,7 @@ Packages (`glTFast` for the `.glb`, `Input System`) are resolved automatically f
 │   ├── bmw_m4.glb          # Source model (glTF 2.0, imported by glTFast, textures embedded)
 │   ├── BmwM4.unity         # Scene: one camera with the BmwM4 component
 │   ├── BmwM4.cs            # Physics, cameras, sun cycle, paint, HUD (port of main.c)
+│   ├── BmwWorld.cs         # Environment: grass, road, trees, rocks, lamps, posts
 │   ├── GlbMaterials.cs     # 57 PBR materials from the GLB (port of matdata.h)
 │   ├── BmwPbr.shader       # Cook-Torrance + clearcoat + sky IBL (port of pbrVS/pbrFS)
 │   ├── BmwSky.shader       # Procedural sunset sky used as skybox (port of skyboxVS/FS)

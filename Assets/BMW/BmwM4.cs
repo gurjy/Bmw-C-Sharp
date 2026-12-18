@@ -28,14 +28,17 @@ public class BmwM4 : MonoBehaviour
     static readonly string[] MODE_STR = { "ORBITAL", "FOLLOW", "FREE FLY" };
 
     const float MAX_SPEED = 35f, ACCEL = 12f, BRAKE = 20f;
-    const float DRAG_COEFF = 0.32f, ROLL_RESIST = 0.015f, WHEELBASE = 2.85f, MAX_STEER = 0.55f;
+    // DRAG_COEFF e' gia' diviso per la massa: ACCEL = DRAG_COEFF * v^2 a ~35 m/s (126 km/h).
+    // Nel C era 0.32 (il Cd "grezzo"): velocita' massima reale ~22 km/h.
+    const float DRAG_COEFF = 0.009f, ROLL_RESIST = 0.015f, WHEELBASE = 2.85f, MAX_STEER = 0.55f;
 
     Camera cam;
-    Transform car, road;
+    Transform car;
+    BmwWorld world;
     int paintIdx = 1;
 
     // ---- Stato auto ----
-    Vector3 carPos;
+    Vector3 carPos = new Vector3(1.75f, 0f, 0f); // corsia di destra
     float carYaw, carSpeed;
 
     // ---- Camera ----
@@ -56,11 +59,18 @@ public class BmwM4 : MonoBehaviour
     void Start()
     {
         Debug.Log($"{Application.productName} v{Application.version}");
+        if (carPrefab == null || pbrShader == null || skyShader == null)
+        {
+            Debug.LogError("BmwM4: assegna Car Prefab (bmw_m4.glb, richiede il pacchetto glTFast), Pbr Shader e Sky Shader nell'Inspector.", this);
+            enabled = false; // niente Update/OnGUI con riferimenti mancanti
+            return;
+        }
         Application.targetFrameRate = 60;
         Cursor.lockState = CursorLockMode.Locked;
 
         cam = GetComponent<Camera>();
         cam.clearFlags = CameraClearFlags.Skybox;
+        cam.farClipPlane = 1500f; // oltre la foschia (BmwPbr.shader)
         RenderSettings.skybox = new Material(skyShader);
 
         // ---- Auto: GLB sotto un pivot, centrato su X/Z e con le ruote a y=0 ----
@@ -80,16 +90,7 @@ public class BmwM4 : MonoBehaviour
             r.sharedMaterials = mats;
         }
 
-        // ---- Strada: piano 10x10 scalato a 400x400, segue l'auto ----
-        road = GameObject.CreatePrimitive(PrimitiveType.Plane).transform;
-        road.name = "Road";
-        Destroy(road.GetComponent<Collider>());
-        road.localScale = new Vector3(40f, 1f, 40f);
-        var roadMat = new Material(pbrShader) { name = "Road" };
-        roadMat.SetVector("_BaseColor", new Vector4(0.22f, 0.20f, 0.18f, 1f)); // asfalto caldo
-        roadMat.SetFloat("_Roughness", 0.9f);
-        roadMat.SetFloat("_IsRoad", 1f);
-        road.GetComponent<Renderer>().sharedMaterial = roadMat;
+        world = new BmwWorld(pbrShader); // prato, strada, alberi, lampioni (BmwWorld.cs)
     }
 
     Material PbrFor(Material src, Dictionary<string, Material> cache)
@@ -103,7 +104,9 @@ public class BmwM4 : MonoBehaviour
             return src;
         }
         var g = GlbMaterials.All[gi];
-        m = new Material(pbrShader) { name = g.name, mainTexture = src.mainTexture }; // texture albedo dal GLB
+        // Texture albedo dal GLB: glTFast la chiama "baseColorTexture" (in URP gli shader clearcoat non hanno _MainTex)
+        var albedo = src.HasTexture("baseColorTexture") ? src.GetTexture("baseColorTexture") : null;
+        m = new Material(pbrShader) { name = g.name, mainTexture = albedo };
         m.SetVector("_BaseColor", new Vector4(g.baseR, g.baseG, g.baseB, g.baseA));
         m.SetFloat("_Metallic", g.metallic);
         m.SetFloat("_Roughness", g.roughness);
@@ -186,7 +189,6 @@ public class BmwM4 : MonoBehaviour
         Shader.SetGlobalVector("_SunDir", sunDir);
         Shader.SetGlobalVector("_SunColor", sunCol);
         Shader.SetGlobalVector("_Paint", (Color)PAINT_OPTS[paintIdx]);
-        Shader.SetGlobalVector("_GroundPos", carPos);
 
         // ===== CAMERA =====
         Vector2 m = mouse.delta.ReadValue(); // pixel, y verso l'alto (raylib: verso il basso)
@@ -242,7 +244,7 @@ public class BmwM4 : MonoBehaviour
 
         // ===== TRASFORMAZIONI =====
         car.SetPositionAndRotation(carPos, Quaternion.Euler(0f, carYaw * Mathf.Rad2Deg, 0f));
-        road.position = new Vector3(carPos.x, -0.05f, carPos.z); // appena sotto y=0: niente z-fighting
+        world.Follow(carPos);
 
         fps = Mathf.Lerp(fps, 1f / Mathf.Max(Time.unscaledDeltaTime, 1e-4f), 0.05f);
     }

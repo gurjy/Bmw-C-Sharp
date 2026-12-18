@@ -1,5 +1,5 @@
 // Porting di pbrVS/pbrFS (main.c): Cook-Torrance (GGX, Smith, Schlick) + clearcoat + IBL dal cielo procedurale.
-// Usato per tutti i materiali dell'auto e per la strada.
+// Usato per l'auto, la strada, il prato e gli oggetti dell'ambientazione.
 Shader "BMW/Pbr"
 {
     Properties
@@ -13,8 +13,9 @@ Shader "BMW/Pbr"
         _Emissive ("Emissive", Vector) = (0, 0, 0, 0)
         _EmStrength ("Emissive Strength", Float) = 1
         _IsBody ("Is Body (usa vernice)", Float) = 0
-        _IsRoad ("Is Road", Float) = 0
+        [Enum(Mesh, 0, Road, 1, Grass, 2)] _Surface ("Surface", Float) = 0
         [Enum(Off, 0, On, 1)] _ZWrite ("ZWrite", Float) = 1
+        _DepthOffset ("Depth Offset", Float) = 0
     }
     SubShader
     {
@@ -23,20 +24,23 @@ Shader "BMW/Pbr"
         Pass
         {
             ZWrite [_ZWrite]
+            Offset [_DepthOffset], [_DepthOffset]
 
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            #pragma multi_compile_instancing
             #include "UnityCG.cginc"
             #include "BmwSky.cginc"
 
             sampler2D _MainTex;
             float4 _BaseColor, _Emissive;
-            float _Metallic, _Roughness, _Clearcoat, _ClearcoatRough, _EmStrength, _IsBody, _IsRoad;
+            float _Metallic, _Roughness, _Clearcoat, _ClearcoatRough, _EmStrength, _IsBody, _Surface;
             // Globali, impostati da BmwM4.cs
-            float3 _SunColor, _Paint, _GroundPos;
+            float3 _SunColor, _Paint;
 
             static const float PI = 3.14159265;
+            static const float FOG_DIST = 450.0; // foschia: ~63% a 450 m, nasconde il bordo del prato
 
             struct v2f
             {
@@ -49,6 +53,7 @@ Shader "BMW/Pbr"
             v2f vert(appdata_base v)
             {
                 v2f o;
+                UNITY_SETUP_INSTANCE_ID(v);
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = v.texcoord.xy;
                 o.normalW = UnityObjectToWorldNormal(v.normal);
@@ -70,17 +75,27 @@ Shader "BMW/Pbr"
                 // Carrozzeria: vernice selezionata (baseColor nel GLB puo' essere 0,0,0)
                 float3 base = _IsBody > 0.5 ? _Paint : lerp(_BaseColor.rgb, tex.rgb * _BaseColor.rgb, hasValidTex);
 
-                if (_IsRoad > 0.5)
+                // Strada e prato sono disegnati in coordinate MONDO: scorrono sotto l'auto e si vede che si muove
+                float2 gp = i.posW.xz; // x = trasversale (strada centrata su x=0), y = lungo la strada (asse Z)
+                bool isGround = _Surface > 0.5;
+                if (_Surface > 0.5 && _Surface < 1.5) // strada
                 {
-                    // Coordinate relative all'auto (la strada la segue): x = trasversale, y = longitudinale
-                    float2 gp = i.posW.xz - _GroundPos.xz;
                     float n = sin(gp.x * 7.0 + gp.y * 3.0) * cos(gp.x * 13.0 - gp.y * 11.0); // micro-rugosita' asfalto
                     base *= 0.85 + 0.20 * n;
-                    float centerLine = smoothstep(0.06, 0.12, abs(gp.x));
-                    base = lerp(base, float3(0.80, 0.60, 0.10), 1.0 - centerLine);
+                    // linea centrale gialla tratteggiata: 4 m pieno, 5 m vuoto
+                    float dash = 1.0 - step(0.45, frac(gp.y / 9.0));
+                    float centerLine = (1.0 - smoothstep(0.06, 0.12, abs(gp.x))) * dash;
+                    base = lerp(base, float3(0.80, 0.60, 0.10), centerLine);
                     float shoulder = smoothstep(2.7, 3.0, abs(gp.x));
                     float edge = 1.0 - smoothstep(3.0, 3.4, abs(gp.x));
                     base = lerp(base, float3(0.80, 0.80, 0.80), shoulder * edge);
+                }
+                else if (_Surface > 1.5) // prato: macchie grandi + dettaglio fine + zone d'erba secca
+                {
+                    float big = sin(gp.x * 0.11 + sin(gp.y * 0.07) * 2.0) * sin(gp.y * 0.13 + sin(gp.x * 0.05) * 2.0);
+                    float fine = sin(gp.x * 1.7 + gp.y * 2.3) * cos(gp.x * 2.9 - gp.y * 1.3);
+                    base *= 0.80 + 0.20 * big + 0.08 * fine;
+                    base = lerp(base, float3(0.42, 0.38, 0.20), saturate(big * 0.9 - 0.35));
                 }
                 base = pow(base, 2.2);
 
@@ -107,8 +122,8 @@ Shader "BMW/Pbr"
                 float3 skyR = SkyColor(R, _SunDir);
                 float fr = pow(1.0 - NoV, 5.0);
                 float3 Fenv = F0 + (max(1.0 - rough, F0) - F0) * fr;
-                float roughMod = _IsRoad > 0.5 ? rough * 1.3 : rough;
-                float3 amb = SkyColor(N, _SunDir) * 0.5 + (_IsRoad > 0.5 ? 0.025 : 0.015);
+                float roughMod = isGround ? rough * 1.3 : rough;
+                float3 amb = SkyColor(N, _SunDir) * 0.5 + (isGround ? 0.025 : 0.015);
                 float3 ibl = skyR * Fenv * (1.0 - roughMod * 0.5) + amb * base * kd * (1.0 - roughMod * 0.4);
 
                 float ccF = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
@@ -116,7 +131,11 @@ Shader "BMW/Pbr"
                 if (_IsBody > 0.5 && _Clearcoat > 0.5)
                     cc = skyR * _Clearcoat * ccF / (1.0 + _ClearcoatRough * 6.0) * 0.7;
 
-                return ToneMap(direct + ibl + cc + _Emissive.rgb * _EmStrength);
+                float3 col = direct + ibl + cc + _Emissive.rgb * _EmStrength;
+                // Foschia verso il colore del cielo nella stessa direzione: oggetti lontani sfumano nell'orizzonte
+                float dist = length(i.posW - _WorldSpaceCameraPos);
+                col = lerp(col, SkyColor(-V, _SunDir), 1.0 - exp(-dist * dist / (FOG_DIST * FOG_DIST)));
+                return ToneMap(col);
             }
             ENDCG
         }
