@@ -25,9 +25,9 @@ A real-time physically-based renderer for the BMW M4 2021 model written in C# fo
   3. Frozen Silver
   4. San Marino Red
   5. Sunset Orange
-- **Realistic Car Physics** — Drag, roll resistance, bicycle steering model, handbrake drift
-- **3 Camera Modes** — FOLLOW (chase cam), ORBITAL (mouse orbit), FREE FLY (free camera) — switch with TAB
-- **Environment** — Straight road with dashed center line, grass, pine and broadleaf trees, rocks, street lamps and roadside posts, distance haze. Everything is fixed in the world and recycled along the road, so it never ends
+- **Car Physics** — Drag, roll resistance, bicycle model; progressive steering with self-centering, grip-limited at speed, handbrake drift with side slip. Front wheels steer, all wheels spin, the steering wheel turns
+- **4 Camera Modes** — FOLLOW (chase cam), FIRST PERSON (cockpit), FREE FLY, ORBITAL — switch with TAB, `V` toggles first person
+- **Environment** — Straight road with dashed center line, grass and crop fields, wooden fence, pine/broadleaf/birch trees, bushes, rocks, farmhouses with lit windows, hay bales, street lamps that light the road at dusk, roadside posts, drifting clouds, distant mountains, haze. Transparent car windows. Everything is fixed in the world and recycled along the road, so it never ends
 - **Cross-Platform** — Any platform Unity builds for
 
 ---
@@ -42,8 +42,9 @@ A real-time physically-based renderer for the BMW M4 2021 model written in C# fo
 | `D` / `→` | Steer right |
 | `SPACE` | Handbrake (drift) |
 | `1` – `5` | Switch paint color |
-| `TAB` | Switch camera mode (FOLLOW → ORBITAL → FREE) |
-| Mouse drag | Orbit camera (ORBITAL mode) / Look around (FREE mode) |
+| `TAB` | Switch camera mode (FOLLOW → FIRST PERSON → FREE → ORBITAL) |
+| `V` | First person on/off |
+| Mouse | Orbit (ORBITAL) / Look around (FIRST PERSON, FREE) |
 | Scroll wheel | Zoom (ORBITAL/FOLLOW) / FOV (FREE) |
 | `SHIFT` | Speed boost (FREE mode) |
 | `Q` / `E` | Up / Down (FREE mode) |
@@ -117,13 +118,16 @@ float3 SkyColor(float3 viewDir, float3 sunDir) {
 ### Camera System
 - **FOLLOW**: Spring-damped chase camera behind car, adjustable distance (scroll wheel)
 - **ORBITAL**: Mouse orbit around car, zoom with scroll wheel
+- **FIRST PERSON**: Driver's eyes behind the steering wheel, mouse look relative to the car, view leans into turns
 - **FREE**: WASD+QE movement, mouse look, SHIFT for speed
 
 ### Physics Model
-- Bicycle model steering: `angularVel = speed * tan(steerAngle) / wheelbase`
+- Bicycle model steering: `angularVel = speed * tan(steerAngle) / wheelbase` (wheelbase measured from the model's wheels)
+- Steering input ramps in over 0.4 s and returns to center; max angle limited by lateral grip: `tan(steer) <= a_lat * wheelbase / v²`
+- Grip: the travel direction follows the heading; with the handbrake rear grip drops and the car slides
 - Drag force: `F_drag = -C_d * v * |v|`
 - Rolling resistance: `F_roll = -C_rr * v`
-- Handbrake: Additional rear braking force for drifting
+- Handbrake: Additional braking force and reduced grip for drifting
 
 ---
 

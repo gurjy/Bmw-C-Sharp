@@ -15,6 +15,8 @@ Shader "BMW/Pbr"
         _IsBody ("Is Body (usa vernice)", Float) = 0
         [Enum(Mesh, 0, Road, 1, Grass, 2)] _Surface ("Surface", Float) = 0
         [Enum(Off, 0, On, 1)] _ZWrite ("ZWrite", Float) = 1
+        [Enum(UnityEngine.Rendering.BlendMode)] _SrcBlend ("Src Blend", Float) = 1 // One
+        [Enum(UnityEngine.Rendering.BlendMode)] _DstBlend ("Dst Blend", Float) = 0 // Zero (opaco)
         _DepthOffset ("Depth Offset", Float) = 0
     }
     SubShader
@@ -24,6 +26,7 @@ Shader "BMW/Pbr"
         Pass
         {
             ZWrite [_ZWrite]
+            Blend [_SrcBlend] [_DstBlend]
             Offset [_DepthOffset], [_DepthOffset]
 
             CGPROGRAM
@@ -96,6 +99,19 @@ Shader "BMW/Pbr"
                     float fine = sin(gp.x * 1.7 + gp.y * 2.3) * cos(gp.x * 2.9 - gp.y * 1.3);
                     base *= 0.80 + 0.20 * big + 0.08 * fine;
                     base = lerp(base, float3(0.42, 0.38, 0.20), saturate(big * 0.9 - 0.35));
+                    // Campi coltivati oltre i 45 m dalla strada: appezzamenti 60x90 m, solchi e sentieri ai bordi
+                    float2 cellSize = float2(60.0, 90.0);
+                    float2 cell = floor(gp / cellSize);
+                    float h = frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+                    float rows = h > 0.6 ? sin(gp.x * 3.5) : sin(gp.y * 3.5);
+                    float3 crop = h < 0.35 ? float3(0.78, 0.64, 0.30)       // grano
+                                : (h < 0.6 ? float3(0.40, 0.29, 0.19)      // terra arata
+                                           : float3(0.30, 0.48, 0.16));    // mais
+                    crop *= 0.85 + 0.15 * rows;
+                    float2 fc = frac(gp / cellSize);
+                    float inside = step(0.03, fc.x) * step(0.02, fc.y); // sentiero su un lato: il campo accanto copre l'altro
+                    float field = smoothstep(40.0, 46.0, abs(gp.x)) * step(0.12, h) * inside;
+                    base = lerp(base, crop, field);
                 }
                 base = pow(base, 2.2);
 
@@ -132,10 +148,20 @@ Shader "BMW/Pbr"
                     cc = skyR * _Clearcoat * ccF / (1.0 + _ClearcoatRough * 6.0) * 0.7;
 
                 float3 col = direct + ibl + cc + _Emissive.rgb * _EmStrength;
+                if (isGround)
+                {
+                    // Luce dei lampioni a terra quando il sole e' basso. Devono coincidere con BmwWorld.cs:
+                    // un lampione ogni 50 m lungo Z, testa a x = 3.6 m.
+                    float lz = gp.y - 50.0 * round(gp.y / 50.0);
+                    float pool = exp(-((gp.x - 3.6) * (gp.x - 3.6) + lz * lz) / 20.0);
+                    float night = 1.0 - smoothstep(-0.05, 0.25, _SunDir.y);
+                    col += base * float3(1.0, 0.75, 0.45) * pool * night * 2.0;
+                }
                 // Foschia verso il colore del cielo nella stessa direzione: oggetti lontani sfumano nell'orizzonte
                 float dist = length(i.posW - _WorldSpaceCameraPos);
                 col = lerp(col, SkyColor(-V, _SunDir), 1.0 - exp(-dist * dist / (FOG_DIST * FOG_DIST)));
-                return ToneMap(col);
+                // Alpha usata solo dai vetri (premoltiplicata: riflessi pieni, trasparenza = 1 - alpha)
+                return float4(ToneMap(col).rgb, _BaseColor.a);
             }
             ENDCG
         }
