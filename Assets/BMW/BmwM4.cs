@@ -1,0 +1,275 @@
+/* =====================================================================
+   BMW M4 2021 - PBR + Tramonto Dinamico + Strada + Fisica Auto
+   Porting Unity di main.c (raylib). Va sulla camera della scena BmwM4.unity.
+   Unity e' left-handed (glTFast specchia la X rispetto a raylib/glTF):
+   per questo yaw e alcuni segni del mouse sono invertiti rispetto al C.
+   ===================================================================== */
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Camera))]
+public class BmwM4 : MonoBehaviour
+{
+    enum CamMode { Orbital, Follow, Free }
+
+    public GameObject carPrefab; // bmw_m4.glb importato da glTFast
+    public Shader pbrShader;
+    public Shader skyShader;
+
+    static readonly Color32[] PAINT_OPTS =
+    {
+        new Color32( 25,  25,  28, 255), // 1: Nero Carbonio
+        new Color32( 30,  60, 140, 255), // 2: Blu Marina Bay (default)
+        new Color32(185, 165, 140, 255), // 3: Argento Frozen
+        new Color32(150,  25,  35, 255), // 4: Rosso San Marino
+        new Color32(240, 140,  50, 255), // 5: Arancio Tramonto
+    };
+    static readonly string[] MODE_STR = { "ORBITAL", "FOLLOW", "FREE FLY" };
+
+    const float MAX_SPEED = 35f, ACCEL = 12f, BRAKE = 20f;
+    const float DRAG_COEFF = 0.32f, ROLL_RESIST = 0.015f, WHEELBASE = 2.85f, MAX_STEER = 0.55f;
+
+    Camera cam;
+    Transform car, road;
+    int paintIdx = 1;
+
+    // ---- Stato auto ----
+    Vector3 carPos;
+    float carYaw, carSpeed;
+
+    // ---- Camera ----
+    CamMode camMode = CamMode.Follow, lastCamMode = CamMode.Orbital;
+    float orbitalYaw = -0.4f, orbitalPitch = 0.22f, orbitalDist = 10f;
+    float freeYaw, freePitch, freeFov = 45f;
+    Vector3 freePos = new Vector3(0, 5, 20);
+    float followDist = 9f, followHeight = 2.2f;
+    Vector3 followCamPos;
+    bool followCamInitialized;
+
+    // ---- Sole: parte a tramonto basso, cosi' all'avvio si vede il cielo caldo ----
+    float sunElev = 0.06f, sunAzim = 1.85f;
+
+    GUIStyle hudStyle, titleStyle, fpsStyle;
+    float fps = 60f;
+
+    void Start()
+    {
+        Debug.Log($"{Application.productName} v{Application.version}");
+        Application.targetFrameRate = 60;
+        Cursor.lockState = CursorLockMode.Locked;
+
+        cam = GetComponent<Camera>();
+        cam.clearFlags = CameraClearFlags.Skybox;
+        RenderSettings.skybox = new Material(skyShader);
+
+        // ---- Auto: GLB sotto un pivot, centrato su X/Z e con le ruote a y=0 ----
+        car = new GameObject("Car").transform;
+        var model = Instantiate(carPrefab, car);
+        var renderers = model.GetComponentsInChildren<Renderer>();
+        Bounds box = renderers[0].bounds;
+        foreach (var r in renderers) box.Encapsulate(r.bounds);
+        model.transform.position -= new Vector3(box.center.x, box.min.y, box.center.z);
+
+        // Ogni materiale glTF -> materiale BMW/Pbr con i parametri di matdata (per nome)
+        var cache = new Dictionary<string, Material>();
+        foreach (var r in renderers)
+        {
+            var mats = r.sharedMaterials;
+            for (int i = 0; i < mats.Length; i++) mats[i] = PbrFor(mats[i], cache);
+            r.sharedMaterials = mats;
+        }
+
+        // ---- Strada: piano 10x10 scalato a 400x400, segue l'auto ----
+        road = GameObject.CreatePrimitive(PrimitiveType.Plane).transform;
+        road.name = "Road";
+        Destroy(road.GetComponent<Collider>());
+        road.localScale = new Vector3(40f, 1f, 40f);
+        var roadMat = new Material(pbrShader) { name = "Road" };
+        roadMat.SetVector("_BaseColor", new Vector4(0.22f, 0.20f, 0.18f, 1f)); // asfalto caldo
+        roadMat.SetFloat("_Roughness", 0.9f);
+        roadMat.SetFloat("_IsRoad", 1f);
+        road.GetComponent<Renderer>().sharedMaterial = roadMat;
+    }
+
+    Material PbrFor(Material src, Dictionary<string, Material> cache)
+    {
+        if (src == null) return null;
+        if (cache.TryGetValue(src.name, out var m)) return m;
+        int gi = System.Array.FindIndex(GlbMaterials.All, x => x.name == src.name);
+        if (gi < 0)
+        {
+            Debug.LogWarning($"Materiale non presente in GlbMaterials: {src.name}");
+            return src;
+        }
+        var g = GlbMaterials.All[gi];
+        m = new Material(pbrShader) { name = g.name, mainTexture = src.mainTexture }; // texture albedo dal GLB
+        m.SetVector("_BaseColor", new Vector4(g.baseR, g.baseG, g.baseB, g.baseA));
+        m.SetFloat("_Metallic", g.metallic);
+        m.SetFloat("_Roughness", g.roughness);
+        m.SetFloat("_Clearcoat", g.clearcoat);
+        m.SetFloat("_ClearcoatRough", g.clearcoatRough);
+        m.SetVector("_Emissive", new Vector4(g.emR, g.emG, g.emB, 0f));
+        m.SetFloat("_EmStrength", g.emStrength);
+        m.SetFloat("_IsBody", g.IsBody && !g.blend ? 1f : 0f); // i vetri non prendono la vernice
+        if (g.blend)
+        {
+            // Vetri: disegnati dopo gli opachi, senza depth write (come il pass 2 del C)
+            m.SetFloat("_ZWrite", 0f);
+            m.renderQueue = 3000;
+        }
+        return cache[src.name] = m;
+    }
+
+    void Update()
+    {
+        // Spike dt: i primi frame possono durare secondi -> limite 1/30 s
+        float dt = Mathf.Min(Time.deltaTime, 1f / 30f);
+        var kb = Keyboard.current;
+        var mouse = Mouse.current;
+
+        // ===== INPUT =====
+        if (kb.escapeKey.wasPressedThisFrame) Application.Quit();
+        if (kb.tabKey.wasPressedThisFrame) camMode = (CamMode)(((int)camMode + 1) % 3);
+        // Reset follow camera SOLO quando si ENTRA in FOLLOW
+        if (camMode == CamMode.Follow && lastCamMode != CamMode.Follow) followCamInitialized = false;
+        lastCamMode = camMode;
+
+        for (int k = 0; k < PAINT_OPTS.Length; k++)
+            if (kb[Key.Digit1 + k].wasPressedThisFrame) paintIdx = k;
+
+        bool accel = kb.wKey.isPressed || kb.upArrowKey.isPressed;
+        bool brake = kb.sKey.isPressed || kb.downArrowKey.isPressed;
+        bool turnLeft = kb.aKey.isPressed || kb.leftArrowKey.isPressed;
+        bool turnRight = kb.dKey.isPressed || kb.rightArrowKey.isPressed;
+        bool handbrake = kb.spaceKey.isPressed;
+
+        // ===== FISICA =====
+        // S = freno se in avanti, retromarcia se a fermo
+        float engineForce = 0f;
+        if (accel) engineForce = ACCEL * (carSpeed >= 0 ? 1f : 2f);
+        if (brake)
+        {
+            if (carSpeed > 0.1f) engineForce = -BRAKE;
+            else if (carSpeed < -0.1f) engineForce = BRAKE;
+            else engineForce = -ACCEL * 0.6f;
+        }
+
+        float dragForce = -(DRAG_COEFF * carSpeed * Mathf.Abs(carSpeed) + ROLL_RESIST * carSpeed);
+        if (handbrake && Mathf.Abs(carSpeed) > 0.5f) dragForce -= 15f * Mathf.Sign(carSpeed);
+
+        carSpeed = Mathf.Clamp(carSpeed + (engineForce + dragForce) * dt, -MAX_SPEED * 0.4f, MAX_SPEED);
+
+        // Sterzo (bicycle model): angolo ruota ridotto con la velocita'
+        float speedRatio = Mathf.Clamp01(Mathf.Abs(carSpeed) / MAX_SPEED);
+        float steerLimit = MAX_STEER * (1f - 0.7f * speedRatio);
+        float steerAngle = 0f;
+        if (turnLeft) steerAngle = steerLimit;
+        if (turnRight) steerAngle = -steerLimit;
+        if (handbrake) steerAngle *= 1.5f;
+
+        if (Mathf.Abs(carSpeed) > 0.01f)
+            carYaw -= carSpeed * Mathf.Tan(steerAngle) / WHEELBASE * dt; // left-handed: sinistra = yaw negativo
+
+        var forward = new Vector3(Mathf.Sin(carYaw), 0f, Mathf.Cos(carYaw));
+        carPos += forward * carSpeed * dt;
+
+        // ===== SOLE: ciclo lento (giorno -> tramonto), mai buio totale =====
+        sunElev -= 0.0022f * dt;
+        if (sunElev < -0.06f) sunElev = 0.50f;
+        sunAzim += 0.008f * dt;
+        var sunDir = new Vector3(-Mathf.Cos(sunElev) * Mathf.Cos(sunAzim), Mathf.Sin(sunElev), Mathf.Cos(sunElev) * Mathf.Sin(sunAzim));
+        float warm = 1f - Mathf.Clamp01(sunElev / 0.30f);
+        float dayF = Mathf.Clamp(sunElev * 4f + 0.45f, 0.25f, 1f);
+        var sunCol = new Vector3(1f, 0.85f - 0.45f * warm, 0.60f - 0.50f * warm) * dayF;
+
+        Shader.SetGlobalVector("_SunDir", sunDir);
+        Shader.SetGlobalVector("_SunColor", sunCol);
+        Shader.SetGlobalVector("_Paint", (Color)PAINT_OPTS[paintIdx]);
+        Shader.SetGlobalVector("_GroundPos", carPos);
+
+        // ===== CAMERA =====
+        Vector2 m = mouse.delta.ReadValue(); // pixel, y verso l'alto (raylib: verso il basso)
+        float wheel = mouse.scroll.ReadValue().y;
+        if (camMode != CamMode.Free) freeFov = 45f;
+        Vector3 target = carPos + Vector3.up * 0.8f;
+        Vector3 camPos, camTarget = target;
+
+        switch (camMode)
+        {
+            case CamMode.Orbital:
+                orbitalYaw += m.x * 0.003f;
+                orbitalPitch = Mathf.Clamp(orbitalPitch - m.y * 0.003f, -0.1f, 1.2f);
+                orbitalDist = Mathf.Clamp(orbitalDist - wheel * 0.8f, 4f, 40f);
+                camPos = target + orbitalDist * new Vector3(
+                    Mathf.Cos(orbitalPitch) * Mathf.Sin(orbitalYaw),
+                    Mathf.Sin(orbitalPitch),
+                    Mathf.Cos(orbitalPitch) * Mathf.Cos(orbitalYaw));
+                break;
+
+            case CamMode.Follow:
+                var desiredPos = target - forward * followDist + Vector3.up * followHeight;
+                if (!followCamInitialized)
+                {
+                    followCamPos = desiredPos;
+                    followCamInitialized = true;
+                }
+                followCamPos = Vector3.Lerp(followCamPos, desiredPos, 1f - Mathf.Pow(0.94f, 60f * dt));
+                camPos = followCamPos;
+                followDist = Mathf.Clamp(followDist - wheel * 0.5f, 5f, 25f);
+                break;
+
+            default: // CamMode.Free
+                freeYaw += m.x * 0.003f;
+                freePitch = Mathf.Clamp(freePitch - m.y * 0.003f, -1.5f, 1.5f);
+                float moveSpeed = 20f * dt * (kb.leftShiftKey.isPressed ? 4f : 1f);
+                var fwd = new Vector3(Mathf.Cos(freePitch) * Mathf.Sin(freeYaw), Mathf.Sin(freePitch), Mathf.Cos(freePitch) * Mathf.Cos(freeYaw));
+                var rgt = new Vector3(Mathf.Cos(freeYaw), 0f, -Mathf.Sin(freeYaw));
+                if (kb.wKey.isPressed) freePos += fwd * moveSpeed;
+                if (kb.sKey.isPressed) freePos -= fwd * moveSpeed;
+                if (kb.dKey.isPressed) freePos += rgt * moveSpeed;
+                if (kb.aKey.isPressed) freePos -= rgt * moveSpeed;
+                if (kb.qKey.isPressed) freePos.y += moveSpeed;
+                if (kb.eKey.isPressed) freePos.y -= moveSpeed;
+                camPos = freePos;
+                camTarget = freePos + fwd;
+                freeFov = Mathf.Clamp(freeFov - wheel * 2f, 20f, 90f);
+                break;
+        }
+
+        cam.fieldOfView = freeFov;
+        transform.SetPositionAndRotation(camPos, Quaternion.LookRotation(camTarget - camPos));
+
+        // ===== TRASFORMAZIONI =====
+        car.SetPositionAndRotation(carPos, Quaternion.Euler(0f, carYaw * Mathf.Rad2Deg, 0f));
+        road.position = new Vector3(carPos.x, -0.05f, carPos.z); // appena sotto y=0: niente z-fighting
+
+        fps = Mathf.Lerp(fps, 1f / Mathf.Max(Time.unscaledDeltaTime, 1e-4f), 0.05f);
+    }
+
+    // ---- HUD (testo nero su sfondo chiaro semi-trasparente) ----
+    void OnGUI()
+    {
+        if (hudStyle == null)
+        {
+            hudStyle = new GUIStyle(GUI.skin.label) { fontSize = 15 };
+            hudStyle.normal.textColor = Color.black;
+            titleStyle = new GUIStyle(hudStyle) { fontSize = 20 };
+            fpsStyle = new GUIStyle(GUI.skin.label) { fontSize = 20 };
+            fpsStyle.normal.textColor = new Color(0f, 0.62f, 0.18f);
+        }
+
+        GUI.color = new Color(1f, 1f, 1f, 200f / 255f);
+        GUI.DrawTexture(new Rect(5, 5, 440, 110), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+
+        const float x = 10, w = 800, h = 24, lineH = 22;
+        float y = 10;
+        GUI.Label(new Rect(x, y, w, h), "BMW M4 2021 - PBR Tramonto + Strada", titleStyle); y += lineH;
+        GUI.Label(new Rect(x, y, w, h), $"Camera: {MODE_STR[(int)camMode]}  [TAB]", hudStyle); y += lineH;
+        GUI.Label(new Rect(x, y, w, h), "W/S accel/brake  A/D sterza  SPAZIO freno a mano  1-5: vernice", hudStyle); y += lineH;
+        GUI.Label(new Rect(x, y, w, h), $"Vel: {Mathf.Abs(carSpeed) * 3.6f:F0} km/h  Pos: {carPos.x:F0}, {carPos.y:F0}, {carPos.z:F0}  Yaw: {carYaw * Mathf.Rad2Deg:F0} deg", hudStyle); y += lineH;
+        GUI.Label(new Rect(x, y, w, h), $"Vernice: {paintIdx + 1}  Sole: {sunElev * Mathf.Rad2Deg:F1} deg", hudStyle);
+        GUI.Label(new Rect(Screen.width - 90, 10, 90, h), $"{fps:F0} FPS", fpsStyle);
+    }
+}

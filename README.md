@@ -1,8 +1,8 @@
 # BMW M4 2021 — PBR Renderer with Dynamic Sunset
 
-A real-time physically-based renderer for the BMW M4 2021 model written in C using [raylib 6.0](https://github.com/raysan5/raylib). Features a procedural atmospheric sunset sky that the car paint reflects in real time (IBL), with multiple factory paint colors selectable at runtime.
+A real-time physically-based renderer for the BMW M4 2021 model written in C# for **Unity 6** (ported from the original C/raylib 6.0 version). Features a procedural atmospheric sunset sky that the car paint reflects in real time (IBL), with multiple factory paint colors selectable at runtime.
 
-![BMW M4 PBR](https://img.shields.io/badge/renderer-PBR-blue) ![language](https://img.shields.io/badge/language-C-orange) ![raylib](https://img.shields.io/badge/raylib-6.0-green)
+![BMW M4 PBR](https://img.shields.io/badge/renderer-PBR-blue) ![language](https://img.shields.io/badge/language-C%23-orange) ![unity](https://img.shields.io/badge/Unity-6-green)
 
 ---
 
@@ -28,8 +28,7 @@ A real-time physically-based renderer for the BMW M4 2021 model written in C usi
 - **Realistic Car Physics** — Drag, roll resistance, bicycle steering model, handbrake drift
 - **3 Camera Modes** — FOLLOW (chase cam), ORBITAL (mouse orbit), FREE FLY (free camera) — switch with TAB
 - **Procedural Road** — Infinite asphalt plane that follows the car
-- **Cross-Platform** — Uses FetchContent for automatic raylib dependency management
-- **No External Dependencies** — All shaders inline, single C file + headers
+- **Cross-Platform** — Any platform Unity builds for
 
 ---
 
@@ -52,47 +51,20 @@ A real-time physically-based renderer for the BMW M4 2021 model written in C usi
 
 ---
 
-## 📦 Build
+## 📦 Open & Run (Unity)
 
 ### Prerequisites
-- **C compiler** (MinGW-w64 / MSVC / GCC / Clang)
-- **CMake** ≥ 3.15
-- **Git** (for FetchContent to download raylib)
+- **Unity 6** (6000.3 LTS or newer) via Unity Hub
 
-### Build Commands
-```bash
-cd bmw-m4-pbr
-cmake -B build
-cmake --build build --config Release
-```
+### Run
+1. Unity Hub → **Add** → **Add project from disk** → select this folder
+2. Open the scene `Assets/BMW/BmwM4.unity`
+3. Press **Play**
 
-The executable appears at `build/bmw_m4_app.exe` (Windows) or `build/bmw_m4_app` (Linux/macOS).
+Packages (`glTFast` for the `.glb`, `Input System`) are resolved automatically from `Packages/manifest.json`.
 
-### Assets
-The `assets/` folder (containing `bmw_m4.glb` and textures) is automatically copied to the build directory during compilation. For distribution, the assets folder must be alongside the executable.
-
----
-
-## 📦 Release / Distribution
-
-### GitHub Releases (Recommended)
-Pre-built packages are available on the [Releases](https://github.com/gurjy/bmw/releases) page. Download the ZIP for your platform, extract, and run.
-
-### Creating a Release
-```bash
-# Tag a new version (increments patch by default)
-git tag -a v1.0.0 -m "Release v1.0.0"
-git push origin v1.0.0
-
-# GitHub Actions will build and upload artifacts automatically
-```
-
-### CPack (Local Packaging)
-```bash
-cd build
-cpack -G ZIP
-```
-Creates `bmw_m4_app-<version>-<platform>-<arch>.zip` with executable + assets.
+### Build an executable
+**File → Build Profiles** → pick the platform → **Build**. The scene is already in the build list; window 1280×720.
 
 ---
 
@@ -100,39 +72,35 @@ Creates `bmw_m4_app-<version>-<platform>-<arch>.zip` with executable + assets.
 
 ```
 .
-├── assets/
-│   ├── bmw_m4.glb           # Source model (glTF 2.0 binary)
-│   └── textures/            # 18 RGB textures (albedo/emissive)
-├── src/
-│   ├── main.c               # Renderer (~600 lines, self-contained)
-│   ├── win32_error.c        # Windows error dialog for missing assets
-│   ├── matdata.h            # 57 PBR materials from GLB (generated once, committed)
-│   ├── mattex.h             # Material → texture index map (generated once, committed)
-│   └── version.h.in         # Version template (CMake)
-├── mingw-toolchain.cmake    # MinGW-w64 toolchain for cross-builds
-├── CMakeLists.txt
-├── .gitignore
+├── Assets/BMW/
+│   ├── bmw_m4.glb          # Source model (glTF 2.0, imported by glTFast, textures embedded)
+│   ├── BmwM4.unity         # Scene: one camera with the BmwM4 component
+│   ├── BmwM4.cs            # Physics, cameras, sun cycle, paint, HUD (port of main.c)
+│   ├── GlbMaterials.cs     # 57 PBR materials from the GLB (port of matdata.h)
+│   ├── BmwPbr.shader       # Cook-Torrance + clearcoat + sky IBL (port of pbrVS/pbrFS)
+│   ├── BmwSky.shader       # Procedural sunset sky used as skybox (port of skyboxVS/FS)
+│   └── BmwSky.cginc        # SkyColor() + tone mapping, shared by both shaders
+├── Packages/manifest.json
+├── ProjectSettings/
 └── README.md
 ```
 
-> I file `matdata.h` e `mattex.h` sono stati generati una tantum dai
-> generatori Python (rimossi dal repo) e sono committed direttamente:
-> non servono script esterni per la build.
+> The original C/raylib version (CMake, `src/main.c`, `matdata.h`, `mattex.h`) is in git history at commit `1ca04af`.
 
 ---
 
 ## 🔬 Technical Details
 
-### PBR Shader (`pbrVS` / `pbrFS` in `main.c`)
+### PBR Shader (`BmwPbr.shader`)
 - **BRDF**: Cook-Torrance with GGX NDF, Smith-GGX geometry, Schlick Fresnel
 - **Clearcoat**: Thin-film approximation with separate roughness
 - **IBL**: Single `SkyColor()` call for reflection + diffuse ambient
 - **Tone mapping**: Reinhard-ish `x/(x+1)` + gamma 2.2
-- **No texture slots for cubemap** — sky is a pure GLSL function shared with sky dome
+- **No cubemap** — sky is a pure shader function (`BmwSky.cginc`) shared with the skybox
 
-### Sky Model (`SkyColor()` in GLSL)
-```glsl
-vec3 SkyColor(vec3 viewDir, vec3 sunDir) {
+### Sky Model (`SkyColor()` in `BmwSky.cginc`)
+```hlsl
+float3 SkyColor(float3 viewDir, float3 sunDir) {
     // Rayleigh (zenith) + Mie (horizon/sun) + solar disk + stars
     // Driven by sunDir.y (elevation) — fully analytic, no textures
 }
@@ -141,10 +109,9 @@ vec3 SkyColor(vec3 viewDir, vec3 sunDir) {
 - Stars fade in when `sunDir.y < -0.08`
 
 ### Material Pipeline
-1. `gen_matdata.py` reads `assets/bmw_m4.glb` → `src/matdata.h` (57 `GMat` structs)
-2. `gen_mattex.py` reads texture indices → `src/mattex.h`
-3. `gen_meshmat.py` reads primitive order → `src/meshmat.h.tmp`
-4. `main.c` includes headers and uploads per-material uniforms before each `DrawMesh()`
+1. glTFast imports `bmw_m4.glb` (meshes, hierarchy, embedded textures)
+2. At startup `BmwM4.cs` replaces every glTF material with a `BMW/Pbr` material, matched by name against `GlbMaterials.cs` (clearcoat is not imported by glTFast in the Built-in pipeline, hence the table)
+3. Glass (`alphaMode BLEND`) goes in the transparent queue without depth write
 
 ### Camera System
 - **FOLLOW**: Spring-damped chase camera behind car, adjustable distance (scroll wheel)
@@ -165,12 +132,6 @@ vec3 SkyColor(vec3 viewDir, vec3 sunDir) {
 
 ---
 
-## 🚀 Release / Binary
-
-Pre-built Windows binaries are available on the [Releases](https://github.com/gurjy/bmw-m4-pbr/releases) page. Download `bmw_m4_app-<version>-Windows-x86_64.zip`, extract, and run `bmw_m4_app.exe`.
-
----
-
 ## 📄 License
 
 MIT License — free to use, modify, and distribute.
@@ -179,7 +140,7 @@ MIT License — free to use, modify, and distribute.
 
 ## 🙏 Credits
 
-- **Model**: BMW M4 2021 (glTF 2.0)
-- **Renderer**: raylib 6.0 by @raysan5
+- **Model**: "2021 BMW M4 Competition" by Ricy on Sketchfab — CC-BY-NC-4.0 (non-commercial)
+- **Engine**: Unity 6 + glTFast (original renderer: raylib 6.0 by @raysan5)
 - **Atmospheric scattering**: Simplified Hosek/Wilkie model
 - **PBR reference**: "Real-Time Rendering, 4th Ed.", Karis (2013), Lagarde (2014)
